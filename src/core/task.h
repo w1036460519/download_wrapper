@@ -64,7 +64,7 @@ namespace dw {
             return std::move(*indexes);
         }
 
-        // 最近的有效速率样本，单位为 B/s，由任务表持久化。
+        // 按进度存储的速率样本，单位为 B/s。-1 代表未知。
         boost::json::array download_rate_history;
         boost::json::array upload_rate_history;
 

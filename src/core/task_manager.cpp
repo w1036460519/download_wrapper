@@ -417,11 +417,57 @@ namespace dw {
     }
 
     void TaskManager::maintenance_loop() {
-        const auto append_rate = [](boost::json::array &history, double rate) {
-            constexpr std::size_t sample_capacity = 60;
-            if (!std::isfinite(rate) || rate < 0) return;
-            if (history.size() >= sample_capacity) history.erase(history.begin());
-            history.emplace_back(rate);
+        constexpr std::size_t sample_capacity = 1000;
+        constexpr std::size_t completed_capacity = 50;
+        const auto stored_rate = [](const boost::json::value &value) {
+            return value.is_number() ? value.to_number<double>() : -1.0;
+        };
+        const auto sample_rate = [&](Task &task) {
+            if (task.total_size <= 0 || task.total_done <= 0) return;
+            const auto slot = static_cast<std::size_t>(
+                1000.0L * std::min(task.total_done, task.total_size) / task.total_size);
+            if (slot == 0) return;
+
+            auto &downloads = task.download_rate_history;
+            auto &uploads = task.upload_rate_history;
+            if (downloads.size() != sample_capacity || uploads.size() != sample_capacity) {
+                downloads = boost::json::array(sample_capacity, -1.0);
+                uploads = boost::json::array(sample_capacity, -1.0);
+            }
+            std::size_t previous = sample_capacity;
+            while (previous > 0 &&
+                   stored_rate(downloads[previous - 1]) < 0 && stored_rate(uploads[previous - 1]) < 0) {
+                --previous;
+            }
+            if (slot <= previous) return;
+
+            const auto valid = [](double rate) { return std::isfinite(rate) && rate >= 0 ? rate : -1.0; };
+            const auto download = valid(task.download_rate);
+            const auto upload = valid(task.upload_rate);
+            if (download < 0 && upload < 0) return;
+            // 已有进度但没有历史时，只记录当前槽，不补造旧速率。
+            for (auto index = previous == 0 ? slot - 1 : previous; index < slot; ++index) {
+                downloads[index] = download;
+                uploads[index] = upload;
+            }
+        };
+        const auto compress_rates = [&](boost::json::array &history) {
+            if (history.size() != sample_capacity) return;
+            constexpr auto group_size = sample_capacity / completed_capacity;
+            boost::json::array averages;
+            averages.reserve(completed_capacity);
+            for (std::size_t start = 0; start < sample_capacity; start += group_size) {
+                double sum = 0;
+                std::size_t count = 0;
+                for (auto i = start; i < start + group_size; ++i) {
+                    const auto rate = stored_rate(history[i]);
+                    if (rate < 0) continue;
+                    sum += rate;
+                    ++count;
+                }
+                averages.emplace_back(count > 0 ? sum / count : -1.0);
+            }
+            history = std::move(averages);
         };
         while (running_.load()) {
             std::vector<std::string> dirty_records;
@@ -468,8 +514,10 @@ namespace dw {
                     if (task.dirty) {
                         // 下载中的有效速率在 wrapper 采样，详情页是否打开不影响历史。
                         if (task.status == DW_TASK_STATUS_DOWNLOADING) {
-                            append_rate(task.download_rate_history, task.download_rate);
-                            append_rate(task.upload_rate_history, task.upload_rate);
+                            sample_rate(task);
+                        } else if (task.status == DW_TASK_STATUS_COMPLETED) {
+                            compress_rates(task.download_rate_history);
+                            compress_rates(task.upload_rate_history);
                         }
                         if (task_store_.save(task)) {
                             task.dirty = false;
