@@ -39,7 +39,7 @@
 #include <windows.h>
 #else
 #include <sys/stat.h>
-#if defined(__linux__) && __has_include(<linux/stat.h>)
+#if defined(__linux__) && !defined(__ANDROID__) && __has_include(<linux/stat.h>)
 #include <fcntl.h>
 #include <linux/stat.h>
 #include <sys/syscall.h>
@@ -517,7 +517,7 @@ namespace dw {
             const auto to_unix_ms = [](int64_t seconds, int64_t nanoseconds) {
                 return seconds * 1000 + nanoseconds / 1000000;
             };
-#if defined(SYS_statx) && defined(STATX_BTIME)
+#if !defined(__ANDROID__) && defined(SYS_statx) && defined(STATX_BTIME)
             struct statx extended_info{};
             // 旧内核和部分文件系统只提供修改时间，创建时间保持缺省。
             if (::syscall(SYS_statx, AT_FDCWD, path.c_str(), 0, STATX_MTIME | STATX_BTIME, &extended_info) == 0) {
@@ -530,6 +530,7 @@ namespace dw {
                 }
             }
 #endif
+            // Android 9 的应用沙盒可能直接终止调用 statx 的进程。
             struct stat info{};
             if (::stat(path.c_str(), &info) != 0) return;
 #if defined(__APPLE__)

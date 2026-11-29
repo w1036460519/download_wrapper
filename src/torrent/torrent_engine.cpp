@@ -1184,9 +1184,9 @@ namespace dw {
                   bool(status.flags & lt::torrent_flags::auto_managed),
                   bool(status.flags & lt::torrent_flags::upload_mode), static_cast<int>(status.state),
                   status.has_metadata, status.num_peers);
-            g_session->post_torrent_updates();
             task->message.clear();
             task->dirty = true;
+            g_session->post_torrent_updates();
             return dw_result<>::success();
         } catch (const std::exception &e) {
             log_e(info_hash.c_str(), "bt 恢复任务失败 massage={}", e.what());
