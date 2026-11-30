@@ -112,7 +112,7 @@ namespace dw {
             const auto file_count = files
                                         ? static_cast<std::size_t>(files->num_files())
                                         : static_cast<std::size_t>(std::max<int64_t>(
-                                              0, indexes.empty() ? 0 : int64_t{*std::ranges::max_element(indexes)} + 1));
+                                            0, indexes.empty() ? 0 : int64_t{*std::ranges::max_element(indexes)} + 1));
             std::vector<lt::download_priority_t> priorities(
                 file_count, indexes.empty() ? lt::default_priority : lt::dont_download);
             for (const auto index: indexes) {
@@ -541,6 +541,13 @@ namespace dw {
                                 }
                             }
                             const bool downloading = task->status == DW_TASK_STATUS_DOWNLOADING;
+                            if (downloading && s.has_metadata && task->total_size > 0) {
+                                task->update_rate_history(
+                                    static_cast<long double>(task->total_done) /
+                                        static_cast<long double>(task->total_size),
+                                    s.download_payload_rate,
+                                    std::optional<double>{s.upload_payload_rate});
+                            }
                             task->download_rate = downloading ? static_cast<double>(s.download_payload_rate) : -1.0;
                             task->upload_rate = downloading ? static_cast<double>(s.upload_payload_rate) : -1.0;
                             if (downloading) {
@@ -561,7 +568,17 @@ namespace dw {
                 const std::string info_hash = info_hash_hex(tf->handle);
                 log_e(info_hash.c_str(), "下载完成");
                 if (Task *task = TorrentEngine::get_task(info_hash); task && !task->is_delete) {
+                    const auto status = tf->handle.status();
+                    if (!status.is_finished) return;
+                    task->total_size = status.total_wanted;
+                    task->total_done = status.total_wanted_done;
                     task->status = DW_TASK_STATUS_COMPLETED;
+                    if (task->total_size > 0) {
+                        task->update_rate_history(
+                            static_cast<long double>(task->total_done) / static_cast<long double>(task->total_size),
+                            -1.0);
+                    }
+
                     task->completed_at = now_unix_ms();
                     task->download_rate = -1.0;
                     task->upload_rate = -1.0;
@@ -697,6 +714,15 @@ namespace dw {
                     log_e(info_hash.c_str(), "任务优先级配置失败: {}", fp->error.message());
                 } else if (fp->handle.is_valid()) {
                     handle_files(fp->handle);
+                    if (Task *task = TorrentEngine::get_task(info_hash); task && !task->is_delete) {
+                        const auto status = fp->handle.status();
+                        if (!status.is_finished && status.has_metadata && status.total_wanted > 0) {
+                            task->update_rate_history(
+                                static_cast<long double>(status.total_wanted_done) /
+                                    static_cast<long double>(status.total_wanted),
+                                -1.0);
+                        }
+                    }
                     log_i(info_hash.c_str(), "任务优先级配置完成");
                 }
             }

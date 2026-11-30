@@ -6,6 +6,9 @@
 
 #include "protocol.h"
 #include "task_file.h"
+#include <algorithm>
+#include <cmath>
+#include <optional>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -59,14 +62,57 @@ namespace dw {
             boost::system::error_code error;
             const auto json = boost::json::parse(file_priorities, error);
             if (error) return {};
-            auto indexes = boost::json::try_value_to<std::vector<int32_t>>(json);
+            auto indexes = boost::json::try_value_to<std::vector<int32_t> >(json);
             if (!indexes) return {};
             return std::move(*indexes);
         }
 
         // 按进度存储的速率样本，单位为 B/s。-1 代表未知。
+        static constexpr std::size_t rate_realtime_size = 1000;
+        static constexpr std::size_t rate_archive_size = 50;
+        static constexpr auto rate_history_size = rate_realtime_size + rate_archive_size;
+
         boost::json::array download_rate_history;
         boost::json::array upload_rate_history;
+
+        /// 更新上传/下载速率
+        void update_rate_history(const long double progress, const double download,
+                                 const std::optional<double> upload = std::nullopt) {
+            constexpr auto realtime = rate_realtime_size;
+            constexpr auto archive = rate_archive_size;
+            constexpr auto group = realtime / archive;
+            if (!std::isfinite(progress) || progress < 0) return;
+            const auto scaled = std::min(progress, 1.0L) * realtime;
+            const auto end = static_cast<std::size_t>(std::nextafter(scaled, scaled + 1));
+            download_rate_history.resize(rate_history_size, -1.0);
+            upload_rate_history.resize(rate_history_size, -1.0);
+
+            // 初始槽位～n槽位设置
+            auto start = end;
+            if (std::isfinite(download) && download >= 0) {
+                while (start > 0 && download_rate_history[start - 1].to_number<double>() < 0) --start;
+            }
+            const auto upload_rate_realtime = upload && std::isfinite(*upload) && *upload >= 0 ? *upload : -1.0;
+            std::fill(download_rate_history.begin() + start, download_rate_history.begin() + end, download);
+            std::fill(upload_rate_history.begin() + start, upload_rate_history.begin() + end, upload_rate_realtime);
+
+            // n～1000槽位重置 && 完成时计算归档槽位
+            for (auto *series: {&download_rate_history, &upload_rate_history}) {
+                std::fill(series->begin() + end, series->begin() + realtime, -1.0);
+                if (status != DW_TASK_STATUS_COMPLETED || end != realtime) continue;
+                for (std::size_t i = 0; i < archive; ++i) {
+                    double sum = 0;
+                    std::size_t count = 0;
+                    for (auto j = i * group; j < (i + 1) * group; ++j) {
+                        const auto sample = (*series)[j].to_number<double>();
+                        if (sample < 0) continue;
+                        sum += sample;
+                        ++count;
+                    }
+                    (*series)[realtime + i] = count > 0 ? sum / static_cast<double>(count) : -1.0;
+                }
+            }
+        }
 
         // ---- 独立持久化到 task_file 表 ----
         std::vector<TaskFile> files; // 按 file_index 升序保存，同一索引只保留一条记录。
@@ -127,7 +173,8 @@ namespace dw {
             {"task_protocol", static_cast<int>(task.task_protocol)},
             {"name", task.name}, {"save_path", task.save_path}, {"file_type", task.file_type}, {"ext", task.ext},
             {"status", task.status}, {"total_size", task.total_size}, {"total_done", task.total_done},
-            {"download_rate", task.status == DW_TASK_STATUS_DOWNLOADING ? task.download_rate : -1.0}, {"upload_rate", task.status == DW_TASK_STATUS_DOWNLOADING ? task.upload_rate : -1.0},
+            {"download_rate", task.status == DW_TASK_STATUS_DOWNLOADING ? task.download_rate : -1.0},
+            {"upload_rate", task.status == DW_TASK_STATUS_DOWNLOADING ? task.upload_rate : -1.0},
             {"created_at", task.created_at}, {"modified_at", task.modified_at}, {"is_delete", task.is_delete}
         };
     }

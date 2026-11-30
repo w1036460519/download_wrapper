@@ -79,9 +79,13 @@ namespace dw {
             boost::system::error_code error;
             const auto history = boost::json::parse(col_text(statement, col_rate_history), error);
             if (!error && history.is_array() && history.as_array().size() == 2) {
-                const auto &rates = history.as_array();
-                if (rates[0].is_array()) task.download_rate_history = rates[0].as_array();
-                if (rates[1].is_array()) task.upload_rate_history = rates[1].as_array();
+                const auto &series = history.as_array();
+                if (series[0].is_array() && series[0].as_array().size() == Task::rate_history_size) {
+                    task.download_rate_history = series[0].as_array();
+                }
+                if (series[1].is_array() && series[1].as_array().size() == Task::rate_history_size) {
+                    task.upload_rate_history = series[1].as_array();
+                }
             }
             return task;
         }
@@ -219,8 +223,7 @@ namespace dw {
         sqlite3_bind_int(statement, sqlite3_bind_parameter_index(statement, ":is_read"), task.is_read);
         sqlite3_bind_text(statement, sqlite3_bind_parameter_index(statement, ":name"),
                           task.name.c_str(), -1, SQLITE_TRANSIENT);
-        const auto history = boost::json::serialize(
-            boost::json::array{task.download_rate_history, task.upload_rate_history});
+        const auto history = boost::json::serialize(boost::json::array{task.download_rate_history, task.upload_rate_history});
         sqlite3_bind_text(statement, sqlite3_bind_parameter_index(statement, ":rate_history"),
                           history.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_int64(statement, sqlite3_bind_parameter_index(statement, ":completed_at"), task.completed_at);
